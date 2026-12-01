@@ -174,6 +174,18 @@ const printFlowStart = async (verb, probe, askOverrides, overridesOpt) => {
 const printInstall = (result, ignoredList, previewed) => {
   printResult(result, ignoredList, '安装', result.installed, previewed);
 };
+/**
+ * 安装前说明与列表:声明版本已是最新,本地未安装或版本不一致,按声明版本安装
+ * >查看定义:@see {@link printReconcile}
+ * @param {Array<object>} rows 待安装项(name/current/target/field)
+ * @param {boolean} [titled] 流程起始是否已打印表头标题;未打印时此处补打
+ * @returns {void}
+ */
+const printReconcile = (rows, titled = false) => {
+  if (!titled) printTitle('安装依赖');
+  console.log(`    ${chalk.yellow('提示:')}${chalk.gray('声明版本已是最新,但实际安装的不是最新')}`);
+  printTables(rows, [], null);
+};
 
 /**
  * 打印更新结果(警告/版本表/根目录/分组/稳定版提示)
@@ -185,4 +197,4 @@ const printUpdate = (result, ignoredList, previewed) => {
   printResult(result, ignoredList, '更新', result.updated, previewed);
 };
 
-export { printCheck, printFlowStart, printInstall, printUpdate };
+export { printCheck, printFlowStart, printInstall, printReconcile, printUpdate };

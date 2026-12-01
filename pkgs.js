@@ -2,7 +2,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { compareVer, resolveLatest, resolvePrerelease } from './net.js';
-import { printCheck, printFlowStart, printInstall, printUpdate } from './render.js';
+import { printCheck, printFlowStart, printInstall, printReconcile, printUpdate } from './render.js';
 
 const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'],
   SEMVER = /^(?<prefix>\^|~|>=|<=|>|<|=)?(?<version>\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/,
@@ -48,10 +48,48 @@ const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peer
     if (!matched) return { skip: /[xX*]/.test(text) ? '通配范围' : '无法识别的范围' };
     return { prefix: matched.groups.prefix || '', version: matched.groups.version };
   },
+  readInstalled = (root, name) => {
+    const file = path.join(root, 'node_modules', name, 'package.json');
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')).version || null; }
+    catch { return null; }
+  },
   readManifest = root => {
     const file = path.join(root, 'package.json');
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch (err) { throw new Error(`读取 ${file} 失败:${err.message}`); }
+  },
+  // 声明已是最新但本地实装不一致的依赖:先说明并列表,再逐个安装;重复执行幂等
+  reconcileInstalled = async (root, options, out) => {
+    const manifest = readManifest(root), installed = [], failed = [], todo = [];
+    for (const field of FIELDS) {
+      const block = manifest[field];
+      if (!block || typeof block !== 'object') continue;
+      for (const [name, range] of Object.entries(block)) {
+        const parsed = parseRange(range);
+        if (parsed.skip) continue;
+        const actual = readInstalled(root, name);
+        if (actual === parsed.version) continue;
+        todo.push({
+          name, field, range, actual, current: actual || '未安装', target: parsed.version,
+          picked: parsed.version, next: range
+        });
+      }
+    }
+    if (!todo.length) return { installed, failed };
+    const rows = todo;
+    if (options.print !== false) printReconcile(rows, Boolean(out.upgrades.length || out.choices.length || (out.overrides || []).length));
+    for (const item of todo) {
+      try {
+        // npm 以 lockfile 判 up to date,实装目录被改脏时不会重装;先移除该包目录,强制重新落盘
+        fs.rmSync(path.join(root, 'node_modules', item.name), { recursive: true, force: true });
+        runNpmInstall(root, `${item.name}@${item.target}`, options.stdio);
+        const after = readInstalled(root, item.name);
+        if (after !== item.target) failed.push({ ...item, actual: after, reason: `安装后实装 ${after || '未安装'},与目标 ${item.target} 不符` });
+        else installed.push({ ...item, actual: after });
+      }
+      catch (err) { failed.push({ ...item, reason: err.message || String(err) }); }
+    }
+    return { installed, failed };
   },
   resolveRoot = start => {
     const root = findRoot(start);
@@ -59,6 +97,17 @@ const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peer
     return root;
   },
   // overrides 递归收集:只取字符串叶子,记录 path;foo$bar 引用选择器首版跳过;复用 parseRange 跳过规则
+  runNpmInstall = (root, spec, stdio) => {
+    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm',
+      npmCli = (process.env.npm_execpath && fs.existsSync(process.env.npm_execpath)) ? process.env.npm_execpath
+        : (() => {
+          const guess = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+          return fs.existsSync(guess) ? guess : null;
+        })();
+    if (npmCli) execFileSync(process.execPath, [npmCli, 'install', spec],
+      { cwd: root, stdio: stdio || 'pipe', shell: false });
+    else execFileSync(npm, ['install', spec], { cwd: root, stdio: stdio || 'pipe', shell: true });
+  },
   collectOverrides = manifest => {
     const out = [], skipped = [], walk = (node, pth) => {
       if (!node || typeof node !== 'object') return;
@@ -218,22 +267,15 @@ const check = async (options = {}) => {
 */
 const install = async (options = {}) => {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  return runFlow('安装', options,
+  let printArgs = {};
+  const out = await runFlow('安装', options,
     async ({ item, picked, next, manifest, result, updated, installed, failed }) => {
       if (item.field === 'overrides') {
         applyUpgrade({ item, picked, next, manifest, updated, installed }, { recordInstall: true });
         return;
       }
       try {
-        const npmCli = (process.env.npm_execpath && fs.existsSync(process.env.npm_execpath)) ? process.env.npm_execpath
-          : (() => {
-            const guess = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-            return fs.existsSync(guess) ? guess : null;
-          })();
-        if (npmCli) execFileSync(process.execPath, [npmCli, 'install', `${item.name}@${picked}`],
-          { cwd: result.root, stdio: options.stdio || 'pipe', shell: false });
-        else execFileSync(npm, ['install', `${item.name}@${picked}`],
-          { cwd: result.root, stdio: options.stdio || 'pipe', shell: true });
+        runNpmInstall(result.root, `${item.name}@${picked}`, options.stdio);
         applyUpgrade({ item, picked, next, manifest, updated, installed }, { recordInstall: true });
       }
       catch (err) { failed.push({ ...item, reason: err.message || String(err) }); }
@@ -241,7 +283,11 @@ const install = async (options = {}) => {
     flow => ({
       ...flow.result, updated: flow.updated, installed: flow.installed, failed: flow.failed, pending: flow.pending,
       command: npm
-    }), printInstall);
+    }), (flow, ignored, previewed) => { printArgs = { ignored, previewed }; });
+  const done = await reconcileInstalled(out.root, options, out),
+    final = { ...out, installed: [...out.installed, ...done.installed], failed: [...out.failed, ...done.failed] };
+  if (options.print !== false) printInstall(final, printArgs.ignored, printArgs.previewed);
+  return final;
 };
 
 /**

@@ -15,6 +15,7 @@ Flun 依赖升级工具:查询项目中可升级的依赖,把新版本写回根�
 - `update` 把可升级版本写回根目录 package.json,不执行 npm install;
 - `install` 逐包执行 npm install,成功计入 installed、失败计入 failed 且不中断继续下一个;
   - overrides 项只写回 package.json,不执行 npm install;
+- 声明版本已是最新但本地未安装或实装不一致时,按声明版本补装;安装前移除该包目录,装后回读校验;
 - 支持 dependencies、devDependencies、optionalDependencies、peerDependencies 四个字段;
 - 支持 overrides 字段(含嵌套),可升项与主依赖一并处理;
 - 可升级项同时给出稳定版最新值与最高预发布值;交互时二选一,单一升级方向不询问;
