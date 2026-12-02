@@ -81,10 +81,10 @@ const raw = process.argv.slice(2), has = (...a) => raw.some(arg => a.includes(ar
       sameNewer = Boolean(item.sameNewer), oppNewer = Boolean(item.oppNewer),
       sameName = curPre ? '预发布' : '稳定版', oppName = curPre ? '稳定版' : '预发布';
     if (sameNewer && oppNewer)
-      return askLine(item, ctx, `输入2为${oppName},输入任意键或1或确认键为${sameName}`,
+      return askLine(item, ctx, `输入任意键或1或确认键为${sameName},输入2为${oppName}`,
         sameVer, ans => ans === '2' ? oppVer : sameVer);
     if (sameNewer) return Promise.resolve(sameVer);
-    if (oppNewer) return askLine(item, ctx, `输入2为${oppName},输入任意键或1或确认键不升级${oppName}`,
+    if (oppNewer) return askLine(item, ctx, `输入任意键或1或确认键不升级${oppName},输入2为${oppName}`,
       item.current, ans => ans === '2' ? oppVer : item.current);
     return Promise.resolve(item.current);
   },

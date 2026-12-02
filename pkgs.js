@@ -84,7 +84,10 @@ const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peer
         fs.rmSync(path.join(root, 'node_modules', item.name), { recursive: true, force: true });
         runNpmInstall(root, `${item.name}@${item.target}`, options.stdio);
         const after = readInstalled(root, item.name);
-        if (after !== item.target) failed.push({ ...item, actual: after, reason: `安装后实装 ${after || '未安装'},与目标 ${item.target} 不符` });
+        if (after !== item.target) failed.push({
+          ...item, actual: after,
+          reason: `安装后实装 ${after || '未安装'},与目标 ${item.target} 不符`
+        });
         else installed.push({ ...item, actual: after });
       }
       catch (err) { failed.push({ ...item, reason: err.message || String(err) }); }
@@ -266,25 +269,25 @@ const check = async (options = {}) => {
 * @returns {Promise<object>} check 结果加 installed 成功项、failed 失败项、command(npm 命令名)
 */
 const install = async (options = {}) => {
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   let printArgs = {};
-  const out = await runFlow('安装', options,
-    async ({ item, picked, next, manifest, result, updated, installed, failed }) => {
-      if (item.field === 'overrides') {
-        applyUpgrade({ item, picked, next, manifest, updated, installed }, { recordInstall: true });
-        return;
-      }
-      try {
-        runNpmInstall(result.root, `${item.name}@${picked}`, options.stdio);
-        applyUpgrade({ item, picked, next, manifest, updated, installed }, { recordInstall: true });
-      }
-      catch (err) { failed.push({ ...item, reason: err.message || String(err) }); }
-    },
-    flow => ({
-      ...flow.result, updated: flow.updated, installed: flow.installed, failed: flow.failed, pending: flow.pending,
-      command: npm
-    }), (flow, ignored, previewed) => { printArgs = { ignored, previewed }; });
-  const done = await reconcileInstalled(out.root, options, out),
+  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm',
+    out = await runFlow('安装', options,
+      async ({ item, picked, next, manifest, result, updated, installed, failed }) => {
+        if (item.field === 'overrides') {
+          applyUpgrade({ item, picked, next, manifest, updated, installed }, { recordInstall: true });
+          return;
+        }
+        try {
+          runNpmInstall(result.root, `${item.name}@${picked}`, options.stdio);
+          applyUpgrade({ item, picked, next, manifest, updated, installed }, { recordInstall: true });
+        }
+        catch (err) { failed.push({ ...item, reason: err.message || String(err) }); }
+      },
+      flow => ({
+        ...flow.result, updated: flow.updated, installed: flow.installed, failed: flow.failed, pending: flow.pending,
+        command: npm
+      }), (flow, ignored, previewed) => { printArgs = { ignored, previewed }; }),
+    done = await reconcileInstalled(out.root, options, out),
     final = { ...out, installed: [...out.installed, ...done.installed], failed: [...out.failed, ...done.failed] };
   if (options.print !== false) printInstall(final, printArgs.ignored, printArgs.previewed);
   return final;
