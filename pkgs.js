@@ -76,18 +76,17 @@ const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peer
       }
     }
     if (!todo.length) return { installed, failed };
-    const rows = todo;
-    if (options.print !== false) printReconcile(rows, Boolean(out.upgrades.length || out.choices.length || (out.overrides || []).length));
+    const rows = todo,
+      hasItems = Boolean(out.upgrades.length || out.choices.length || (out.overrides || []).length);
+    if (options.print !== false) printReconcile(rows, hasItems);
     for (const item of todo) {
       try {
         // npm 以 lockfile 判 up to date,实装目录被改脏时不会重装;先移除该包目录,强制重新落盘
         fs.rmSync(path.join(root, 'node_modules', item.name), { recursive: true, force: true });
         runNpmInstall(root, `${item.name}@${item.target}`, options.stdio);
         const after = readInstalled(root, item.name);
-        if (after !== item.target) failed.push({
-          ...item, actual: after,
-          reason: `安装后实装 ${after || '未安装'},与目标 ${item.target} 不符`
-        });
+        if (after !== item.target)
+          failed.push({ ...item, actual: after, reason: `安装后实装 ${after || '未安装'},与目标 ${item.target} 不符` });
         else installed.push({ ...item, actual: after });
       }
       catch (err) { failed.push({ ...item, reason: err.message || String(err) }); }
@@ -153,8 +152,8 @@ const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peer
   writeManifest = (root, manifest) => {
     const file = path.join(root, 'package.json'), raw = fs.readFileSync(file, 'utf8'),
       sample = /\n([ \t]+)\S/.exec(raw), indent = sample ? sample[1] : '  ',
-      eol = raw.includes('\r\n') ? '\r\n' : '\n', tail = /\r?\n$/.test(raw) ? eol : '',
-      text = JSON.stringify(manifest, null, indent).replace(/\n/g, eol) + tail;
+      eol = raw.includes('\r\n') ? '\r\n' : '\n',
+      text = JSON.stringify(manifest, null, indent).replace(/\n/g, eol);
     fs.writeFileSync(file, text);
   };
 
