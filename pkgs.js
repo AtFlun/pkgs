@@ -99,16 +99,46 @@ const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peer
     return root;
   },
   // overrides 递归收集:只取字符串叶子,记录 path;foo$bar 引用选择器首版跳过;复用 parseRange 跳过规则
-  runNpmInstall = (root, spec, stdio) => {
-    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm',
-      npmCli = (process.env.npm_execpath && fs.existsSync(process.env.npm_execpath)) ? process.env.npm_execpath
-        : (() => {
-          const guess = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-          return fs.existsSync(guess) ? guess : null;
-        })();
-    if (npmCli) execFileSync(process.execPath, [npmCli, 'install', spec],
-      { cwd: root, stdio: stdio || 'pipe', shell: false });
-    else execFileSync(npm, ['install', spec], { cwd: root, stdio: stdio || 'pipe', shell: true });
+  // 复用 node 自带的 npm-cli.js,避免 Windows 下 shell 解析 npm.cmd 的差异
+  npmCliPath = () => {
+    const guess = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    return (process.env.npm_execpath && fs.existsSync(process.env.npm_execpath)) ? process.env.npm_execpath
+      : (fs.existsSync(guess) ? guess : null);
+  },
+  npmCmd = () => (process.platform === 'win32' ? 'npm.cmd' : 'npm'),
+  runNpm = (args, { cwd, stdio } = {}) => {
+    const npmCli = npmCliPath();
+    if (npmCli) return execFileSync(process.execPath, [npmCli, ...args],
+      { cwd, encoding: 'utf8', stdio: stdio || 'pipe', shell: false });
+    return execFileSync(npmCmd(), args, { cwd, encoding: 'utf8', stdio: stdio || 'pipe', shell: true });
+  },
+  runNpmInstall = (root, spec, stdio) => { runNpm(['install', spec], { cwd: root, stdio }); },
+  // 全局模式:各包独立安装在 npm root -g 下,没有聚合 package.json
+  globalRoot = () => {
+    const text = String(runNpm(['root', '-g']) || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
+    if (!text || !fs.existsSync(text)) throw new Error(`无法定位全局包目录:${text || '空'}`);
+    return text;
+  },
+  readGlobalPkg = dir => {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+      return pkg.name && pkg.version ? { name: pkg.name, version: pkg.version } : null;
+    } catch { return null; }
+  },
+  scanGlobal = root => {
+    const out = [];
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === '.bin') continue;
+      const dirs = entry.name.startsWith('@')
+        ? fs.readdirSync(path.join(root, entry.name), { withFileTypes: true })
+          .filter(sub => sub.isDirectory()).map(sub => path.join(root, entry.name, sub.name))
+        : [path.join(root, entry.name)];
+      for (const dir of dirs) {
+        const pkg = readGlobalPkg(dir);
+        if (pkg) out.push(pkg);
+      }
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
   },
   collectOverrides = manifest => {
     const out = [], skipped = [], walk = (node, pth) => {
@@ -155,6 +185,46 @@ const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peer
       eol = raw.includes('\r\n') ? '\r\n' : '\n',
       text = JSON.stringify(manifest, null, indent).replace(/\n/g, eol);
     fs.writeFileSync(file, text);
+  },
+  // 共用版本比较:本地项与 registry 最新/预发布对比,缺版本的计入 skipped
+  classify = (items, latest, pre, online, skipped) => {
+    const upgrades = [], choices = [];
+    for (const item of items) {
+      const stable = latest[item.name];
+      if (!stable) {
+        skipped.push({ ...item, reason: online ? 'registry 无此包' : '离线,未取到版本' });
+        continue;
+      }
+      const preTarget = pre[item.name] || null, stableNewer = compareVer(stable, item.current) > 0,
+        preNewer = Boolean(preTarget) && compareVer(preTarget, item.current) > 0;
+      if (item.pre) {
+        if (preNewer) {
+          const altStable = stableNewer && compareVer(stable, preTarget) > 0 ? stable : null;
+          upgrades.push({
+            ...item, latest: stableNewer ? stable : null, prerelease: preTarget, target: preTarget,
+            mode: 'pre', next: item.prefix + preTarget, sameNewer: true, oppNewer: stableNewer,
+            alt: altStable ? { label: '最新稳定版', version: altStable, pre: false } : null
+          });
+        }
+        else if (stableNewer) choices.push({
+          ...item, latest: stable, prerelease: preTarget, target: item.current, mode: 'choose',
+          next: item.prefix + item.current, sameNewer: false, oppNewer: true, alt: null
+        });
+      }
+      else if (stableNewer) {
+        const oppPre = preTarget && compareVer(preTarget, stable) > 0 ? preTarget : null;
+        upgrades.push({
+          ...item, latest: stable, prerelease: oppPre, target: stable, mode: 'stable',
+          next: item.prefix + stable, sameNewer: true, oppNewer: Boolean(oppPre),
+          alt: oppPre ? { label: '最新预发布', version: oppPre, pre: true } : null
+        });
+      }
+      else if (preNewer) choices.push({
+        ...item, latest: stable, prerelease: preTarget, target: item.current, mode: 'choose',
+        next: item.prefix + item.current, sameNewer: false, oppNewer: true, alt: null
+      });
+    }
+    return { upgrades, choices };
   };
 
 /**
@@ -165,7 +235,7 @@ const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peer
  * @returns {Promise<object>} root、upgrades、choices、skipped、online、warnings、overrides
  */
 const check = async (options = {}) => {
-  const root = resolveRoot(options.root), manifest = readManifest(root), upgrades = [], choices = [], skipped = [],
+  const root = resolveRoot(options.root), manifest = readManifest(root), skipped = [],
     items = [], overridesUpgrades = [], ovItems = [], names = new Set(), warnings = [];
 
   for (const field of FIELDS) {
@@ -186,41 +256,7 @@ const check = async (options = {}) => {
 
   const { data: latest, online } = await resolveLatest([...names], Boolean(options.refresh)),
     { data: pre } = await resolvePrerelease(items.filter(i => latest[i.name]).map(i => i.name));
-  for (const item of items) {
-    const stable = latest[item.name];
-    if (!stable) {
-      skipped.push({ ...item, reason: online ? 'registry 无此包' : '离线,未取到版本' });
-      continue;
-    }
-    const preTarget = pre[item.name] || null, stableNewer = compareVer(stable, item.current) > 0,
-      preNewer = Boolean(preTarget) && compareVer(preTarget, item.current) > 0;
-    if (item.pre) {
-      if (preNewer) {
-        const altStable = stableNewer && compareVer(stable, preTarget) > 0 ? stable : null;
-        upgrades.push({
-          ...item, latest: stableNewer ? stable : null, prerelease: preTarget, target: preTarget, mode: 'pre',
-          next: item.prefix + preTarget, sameNewer: true, oppNewer: stableNewer,
-          alt: altStable ? { label: '最新稳定版', version: altStable, pre: false } : null
-        });
-      }
-      else if (stableNewer) choices.push({
-        ...item, latest: stable, prerelease: preTarget, target: item.current, mode: 'choose',
-        next: item.prefix + item.current, sameNewer: false, oppNewer: true, alt: null
-      });
-    }
-    else if (stableNewer) {
-      const oppPre = preTarget && compareVer(preTarget, stable) > 0 ? preTarget : null;
-      upgrades.push({
-        ...item, latest: stable, prerelease: oppPre, target: stable, mode: 'stable',
-        next: item.prefix + stable, sameNewer: true, oppNewer: Boolean(oppPre),
-        alt: oppPre ? { label: '最新预发布', version: oppPre, pre: true } : null
-      });
-    }
-    else if (preNewer) choices.push({
-      ...item, latest: stable, prerelease: preTarget, target: item.current, mode: 'choose',
-      next: item.prefix + item.current, sameNewer: false, oppNewer: true, alt: null
-    });
-  }
+  const { upgrades, choices } = classify(items, latest, pre, online, skipped);
   for (const item of ovItems) {
     const stable = latest[item.name];
     if (!stable) skipped.push({ ...item, reason: online ? 'registry 无此包' : '离线,未取到版本' });
@@ -264,6 +300,25 @@ const check = async (options = {}) => {
     return out;
   };
 /**
+ * 查询全局已安装包中可升级的项,默认打印结果
+ * >查看定义:@see {@link checkGlobal}
+ * @param {{refresh?: boolean, print?: boolean}} [options] refresh 忽略缓存;print 传 false 时不打印
+ * @returns {Promise<object>} root、upgrades、choices、skipped、online、warnings、overrides
+ */
+const checkGlobal = async (options = {}) => {
+  const root = globalRoot(), skipped = [], warnings = [],
+    items = scanGlobal(root).map(pkg => ({
+      name: pkg.name, field: 'global', range: pkg.version, prefix: '', current: pkg.version,
+      pre: pkg.version.includes('-')
+    }));
+  const { data: latest, online } = await resolveLatest(items.map(i => i.name), Boolean(options.refresh)),
+    { data: pre } = await resolvePrerelease(items.filter(i => latest[i.name]).map(i => i.name));
+  const { upgrades, choices } = classify(items, latest, pre, online, skipped),
+    result = { root, upgrades, choices, skipped, online, warnings, overrides: [] };
+  if (options.print !== false) printCheck(result);
+  return result;
+};
+/**
 * 逐包升级并安装依赖,默认打印结果;每个包单独执行 npm install <name>@<picked>,
 * 成功写入 package.json 并计入 installed,失败计入 failed 且不中断继续下一个
 * >查看定义:@see {@link install}
@@ -273,8 +328,7 @@ const check = async (options = {}) => {
 */
 const install = async (options = {}) => {
   let printArgs = {};
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm',
-    out = await runFlow('安装', options,
+  const out = await runFlow('安装', options,
       async ({ item, picked, next, manifest, result, updated, installed, failed }) => {
         if (item.field === 'overrides') {
           applyUpgrade({ item, picked, next, manifest, updated, installed }, { recordInstall: true });
@@ -288,7 +342,7 @@ const install = async (options = {}) => {
       },
       flow => ({
         ...flow.result, updated: flow.updated, installed: flow.installed, failed: flow.failed, pending: flow.pending,
-        command: npm
+        command: npmCmd()
       }), (flow, ignored, previewed) => { printArgs = { ignored, previewed }; }),
     done = await reconcileInstalled(out.root, options, out),
     final = { ...out, installed: [...out.installed, ...done.installed], failed: [...out.failed, ...done.failed] };
@@ -296,6 +350,35 @@ const install = async (options = {}) => {
   return final;
 };
 
+/**
+ * 逐包升级并安装全局包,默认打印结果;全局无根 package.json,行为与 updateGlobal 一致
+ * >查看定义:@see {@link installGlobal}
+ * @param {object} [options] refresh 忽略缓存;stdio 传给 npm;choose 同 update;print 传 false 时不打印
+ * @returns {Promise<object>} checkGlobal 结果加 installed 成功项、failed 失败项、pending、updated、command
+ */
+const installGlobal = async (options = {}) => {
+  const probe = await checkGlobal({ ...options, print: false });
+  if (options.print !== false) await printFlowStart('安装', probe, options.askOverrides, undefined);
+  const list = [...probe.upgrades, ...probe.choices], installed = [], failed = [], pending = [],
+    maxNameW = Math.max(0, ...list.map(i => String(i.name).length));
+  for (const item of list) {
+    const decided = await decideNext(item, options.choose, { maxNameW });
+    if (decided.held) { pending.push({ ...item, ...decided, explicit: true }); continue; }
+    const { picked, next } = decided;
+    if (next === item.range) {
+      if (item.mode === 'choose') pending.push({ ...item, picked, next, explicit: typeof options.choose === 'string' });
+      continue;
+    }
+    try {
+      runNpm(['install', '-g', `${item.name}@${picked}`], { stdio: options.stdio });
+      installed.push({ ...item, picked, next });
+    } catch (err) { failed.push({ ...item, reason: err.message || String(err) }); }
+  }
+  const final = { ...probe, updated: installed, installed, failed, pending, command: npmCmd(),
+    interactive: options.interactive === true };
+  if (options.print !== false) printInstall(final, [], true);
+  return final;
+};
 /**
  * 更新根目录 package.json 中可升级的依赖(不执行 npm install),默认打印结果
  * >查看定义:@see {@link update}
@@ -309,4 +392,11 @@ const update = async (options = {}) => runFlow('更新', options,
     applyUpgrade({ item, picked, next, manifest, updated }, { skipMissing: true }),
   flow => ({ ...flow.result, updated: flow.updated, pending: flow.pending }), printUpdate);
 
-export { check, install, update };
+/**
+ * 更新全局已安装包,默认打印结果;全局无根 package.json,行为与 installGlobal 一致
+ * >查看定义:@see {@link updateGlobal}
+ * @param {object} [options] 同 checkGlobal、installGlobal
+ * @returns {Promise<object>} 同 installGlobal
+ */
+const updateGlobal = async (options = {}) => installGlobal(options);
+export { check, checkGlobal, install, installGlobal, update, updateGlobal };

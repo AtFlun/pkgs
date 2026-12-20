@@ -23,6 +23,7 @@ Flun 依赖升级工具:查询项目中可升级的依赖,把新版本写回根�
 - npm 版本查询缓存 1 小时,-r 或 --refresh 可重新查询;
 - 联网失败或超时时降级处理并标注离线状态,不中断使用;
 - 工作区与本地引用、git/ssh/http 来源、npm: 别名、通配与复合范围等非常规范围自动跳过并给出原因;
+- 全局模式 `pkgs g c/u/i` 与 `checkGlobal`/`installGlobal`/`updateGlobal` 操作全局已安装包,语义与项目模式对应命令一致;
 
 ---
 ## 包目录结构
@@ -59,12 +60,13 @@ npm i -g @flun/pkgs  # 全局安装(推荐)
 
 ### 子命令
 
-| 参数           | 作用                                      |
-| -------------- | ----------------------------------------- |
-| `c`, `check`   | 查询项目中可升级的依赖                    |
-| `u`, `update`  | 更新 package.json 中的依赖版本,不执行安装 |
-| `i`, `install` | 逐包升级并安装依赖,失败不中断继续下一个   |
-| `help`         | 输出帮助                                  |
+| 参数           | 作用                                          |
+| -------------- | --------------------------------------------- |
+| `c`, `check`   | 查询项目中可升级的依赖                        |
+| `u`, `update`  | 更新 package.json 中的依赖版本,不执行安装     |
+| `i`, `install` | 逐包升级并安装依赖,失败不中断继续下一个       |
+| `g <命令>`     | 全局模式:对全局已安装包执行 c/u/i,如 pkgs g c |
+| `help`         | 输出帮助                                      |
 
 ### 选项
 
@@ -86,23 +88,39 @@ npm i -g @flun/pkgs  # 全局安装(推荐)
 
 存在 overrides 可升项时,先询问是否连同处理,回答 `y` 才一并更新或安装;
 
+### 全局模式
+
+子命令首参为 `g` 或 `global` 时操作全局已安装包,全局没有聚合 package.json:
+
+- `pkgs g c`: 扫描 `npm root -g` 下各包,查询最新与预发布版本并输出可升级项;
+- `pkgs g u`、`pkgs g i`: 逐包执行 `npm install -g <name>@<版本>`,失败不中断继续下一个;
+  - 全局无版本号可写回,`u` 与 `i` 行为一致,均直接安装;
+  - `--overrides` 与补装校验不适用,忽略;
+- `-r`、`--choose`/`-s`/`-p` 与交互规则同项目模式;
+
 ---
 ## 函数方式
 
 ```js
-import { check, install, update } from '@flun/pkgs';
+import { check, checkGlobal, install, installGlobal, update, updateGlobal } from '@flun/pkgs';
 
-await check();   // 查询根目录 package.json 中可升级的依赖
-await install(); // 逐包升级并安装依赖
-await update();  // 更新根目录 package.json 中可升级的依赖(不执行 npm install)
+await check();        // 查询根目录 package.json 中可升级的依赖
+await install();      // 逐包升级并安装依赖
+await update();       // 更新根目录 package.json 中可升级的依赖(不执行 npm install)
+
+await checkGlobal();   // 查询全局已安装包中可升级的项
+await installGlobal(); // 逐包升级并安装全局包
+await updateGlobal();  // 同 installGlobal,全局无根 package.json
 ```
 
-三者均返回结果对象,默认打印终端表格;传 `print: false` 时不打印,便于调用方自行输出;
+上述函数均返回结果对象,默认打印终端表格;传 `print: false` 时不打印,便于调用方自行输出;
 
 - `check` 返回 root、upgrades、choices、skipped、online、warnings、overrides;
   - overrides 字段始终列出全部可升 overrides 项;传 overrides: true 时同时并入 upgrades;
 - `update` 返回 check 结果加 updated、pending;
 - `install` 返回 check 结果加 updated、installed、failed、pending、command;
+- `checkGlobal` 返回 root(全局 node_modules)、upgrades、choices、skipped、online、warnings、overrides(空数组);
+- `installGlobal`、`updateGlobal` 返回 checkGlobal 结果加 updated、installed、failed、pending、command;
 
 每个可升级项包含 name、field、range、prefix、current、pre、latest、prerelease、
 target、mode、next、sameNewer、oppNewer、alt;
@@ -113,7 +131,7 @@ target、mode、next、sameNewer、oppNewer、alt;
 
 ## 参考配置
 
-以下为三个函数接受的选项,使用前无需通读;
+以下为函数接受的选项,使用前无需通读;`root`、`overrides` 仅项目模式函数有效;
 
 | 参数        | 作用                                                                  |
 | ----------- | --------------------------------------------------------------------- |

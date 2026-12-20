@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import chalk from 'chalk';
 import readline from 'readline';
-import { check, install, update } from '../index.js';
+import { check, checkGlobal, install, installGlobal, update, updateGlobal } from '../index.js';
 
 let rl = null, queue = [], waiter = null;
 const raw = process.argv.slice(2), has = (...a) => raw.some(arg => a.includes(arg)),
@@ -16,7 +16,7 @@ const raw = process.argv.slice(2), has = (...a) => raw.some(arg => a.includes(ar
     if (arg === '--choose' || arg === '-c') return false;
     if (i > 0 && (raw[i - 1] === '--choose' || raw[i - 1] === '-c')) return false;
     return true;
-  }), cmd = rest[0],
+  }), first = rest[0], isGlobal = first === 'g' || first === 'global', cmd = isGlobal ? rest[1] : first,
   closeAsk = () => {
     if (!rl) return;
     rl.close(), rl = null, queue = [], waiter = null;
@@ -50,6 +50,7 @@ const raw = process.argv.slice(2), has = (...a) => raw.some(arg => a.includes(ar
       cmdLine('c', '查询项目中可升级的依赖(全写 check)'),
       cmdLine('u', '更新 package.json 中的依赖版本,不执行安装(全写 update)'),
       cmdLine('i', '逐包升级并安装依赖,失败不中断继续下一个(全写 install)'),
+      cmdLine('g <命令>', '全局模式:对全局已安装包执行 c/u/i,如 pkgs g c'),
       cmdLine('help', '输出本帮助'), '',
       grp('选项'),
       cmdLine('-r', '重新查询 registry,忽略 1 小时缓存;完整写法 --refresh'),
@@ -99,19 +100,22 @@ const raw = process.argv.slice(2), has = (...a) => raw.some(arg => a.includes(ar
     } catch { return false; }
   },
   runCheck = async refresh => {
-    try { await check({ refresh, overrides, print: true }); } catch (err) { fail(err); }
+    const fn = isGlobal ? checkGlobal : check;
+    try { await fn({ refresh, overrides, print: true }); } catch (err) { fail(err); }
   },
   runInstall = async refresh => {
+    const fn = isGlobal ? installGlobal : install;
     try {
-      await install({
+      await fn({
         refresh, overrides: overrides || undefined, askOverrides: askOverrideCount, print: true,
         choose: chooseArg || askChoose, interactive: true, stdio: 'inherit'
       });
     } catch (err) { fail(err); } finally { closeAsk(); }
   },
   runUpdate = async refresh => {
+    const fn = isGlobal ? updateGlobal : update;
     try {
-      await update({
+      await fn({
         refresh, overrides: overrides || undefined, askOverrides: askOverrideCount, print: true,
         choose: chooseArg || askChoose, interactive: true
       });
