@@ -216,6 +216,10 @@ const check = async (options = {}) => {
         alt: oppPre ? { label: '最新预发布', version: oppPre, pre: true } : null
       });
     }
+    else if (preNewer) choices.push({
+      ...item, latest: stable, prerelease: preTarget, target: item.current, mode: 'choose',
+      next: item.prefix + item.current, sameNewer: false, oppNewer: true, alt: null
+    });
   }
   for (const item of ovItems) {
     const stable = latest[item.name];

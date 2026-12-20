@@ -25,7 +25,7 @@ const dispWidth = text => {
     const base = ((written ? (result.updated || result.upgrades) : result.upgrades) || [])
       .filter(item => item.field !== 'overrides'),
       choiceRows = written ? [] : (result.choices || []).filter(item => item.field !== 'overrides')
-        .map(item => ({ ...item, target: item.latest, choice: true }));
+        .map(item => ({ ...item, target: item.pre ? item.latest : (item.prerelease || item.latest), choice: true }));
     return base.concat(choiceRows).sort((a, b) => a.name.localeCompare(b.name))
       .map(item => ({ ...item, target: item.target || item.latest, alt: written ? null : item.alt || null }));
   },
@@ -53,7 +53,7 @@ const dispWidth = text => {
   printGroups = (okList, failList, verb, ignoredList, pendingList, interactive = false) => {
     const ok = okList || [], fail = failList || [], ignored = ignoredList || [], pending = pendingList || [];
     if (!ok.length && !fail.length && (!ignored.length || interactive)
-      && !pending.some(i => i.explicit) && (interactive || !pending.length)) return;
+      && !pending.some(i => i.explicit) && (interactive || !pending.length)) return false;
 
     const [okMain, okOvr] = splitOvr(ok), [failMain, failOvr] = splitOvr(fail),
       verOf = i => i.picked || i.next || i.target || i.latest, isPre = i => isPreVer(verOf(i)),
@@ -85,6 +85,7 @@ const dispWidth = text => {
       for (const h of holdLines)
         line(chalk.yellow, h.tag, chalk.cyanBright(padWidth(h.names, nameW)), chalk.gray(h.tail));
     }
+    return true;
   },
   printRoot = root => console.log(`    ${chalk.cyan('根目录 ')}${chalk.gray(root)}`),
   printTitle = title => console.log(chalk.blueBright(`\n  ${title}`)),
@@ -137,9 +138,10 @@ const dispWidth = text => {
   printResult = (result, ignoredList, verb, list, previewed) => {
     printWarn(result.warnings);
     if (!previewed) printUpdatePreview(result, verb + '依赖');
-    printRoot(result.root), printGroups(list, result.failed, verb, ignoredList, result.pending, result.interactive);
+    printRoot(result.root);
+    if (!printGroups(list, result.failed, verb, ignoredList, result.pending, result.interactive))
+      console.log(`    ${chalk.cyan('状态 ')}${chalk.green('没有可升级的依赖')}`);
   };
-
 /**
  * 检查结果的展示组装(标题+警告+版本表+overrides 表),命令行与函数路径共用;
  * >查看定义:@see {@link printCheck}
