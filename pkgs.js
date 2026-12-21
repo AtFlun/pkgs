@@ -129,10 +129,8 @@ const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peer
     const out = [];
     for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name === '.bin') continue;
-      const dirs = entry.name.startsWith('@')
-        ? fs.readdirSync(path.join(root, entry.name), { withFileTypes: true })
-          .filter(sub => sub.isDirectory()).map(sub => path.join(root, entry.name, sub.name))
-        : [path.join(root, entry.name)];
+      const dirs = entry.name.startsWith('@') ? fs.readdirSync(path.join(root, entry.name), { withFileTypes: true })
+        .filter(sub => sub.isDirectory()).map(sub => path.join(root, entry.name, sub.name)) : [path.join(root, entry.name)];
       for (const dir of dirs) {
         const pkg = readGlobalPkg(dir);
         if (pkg) out.push(pkg);
@@ -181,8 +179,7 @@ const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peer
   },
   writeManifest = (root, manifest) => {
     const file = path.join(root, 'package.json'), raw = fs.readFileSync(file, 'utf8'),
-      sample = /\n([ \t]+)\S/.exec(raw), indent = sample ? sample[1] : '  ',
-      eol = raw.includes('\r\n') ? '\r\n' : '\n',
+      sample = /\n([ \t]+)\S/.exec(raw), indent = sample ? sample[1] : '  ', eol = raw.includes('\r\n') ? '\r\n' : '\n',
       text = JSON.stringify(manifest, null, indent).replace(/\n/g, eol);
     fs.writeFileSync(file, text);
   },
@@ -255,8 +252,8 @@ const check = async (options = {}) => {
   for (const item of ovOut) names.add(item.name), ovItems.push(item);
 
   const { data: latest, online } = await resolveLatest([...names], Boolean(options.refresh)),
-    { data: pre } = await resolvePrerelease(items.filter(i => latest[i.name]).map(i => i.name));
-  const { upgrades, choices } = classify(items, latest, pre, online, skipped);
+    { data: pre } = await resolvePrerelease(items.filter(i => latest[i.name]).map(i => i.name)),
+    { upgrades, choices } = classify(items, latest, pre, online, skipped);
   for (const item of ovItems) {
     const stable = latest[item.name];
     if (!stable) skipped.push({ ...item, reason: online ? 'registry 无此包' : '离线,未取到版本' });
@@ -310,10 +307,10 @@ const checkGlobal = async (options = {}) => {
     items = scanGlobal(root).map(pkg => ({
       name: pkg.name, field: 'global', range: pkg.version, prefix: '', current: pkg.version,
       pre: pkg.version.includes('-')
-    }));
-  const { data: latest, online } = await resolveLatest(items.map(i => i.name), Boolean(options.refresh)),
-    { data: pre } = await resolvePrerelease(items.filter(i => latest[i.name]).map(i => i.name));
-  const { upgrades, choices } = classify(items, latest, pre, online, skipped),
+    })),
+    { data: latest, online } = await resolveLatest(items.map(i => i.name), Boolean(options.refresh)),
+    { data: pre } = await resolvePrerelease(items.filter(i => latest[i.name]).map(i => i.name)),
+    { upgrades, choices } = classify(items, latest, pre, online, skipped),
     result = { root, upgrades, choices, skipped, online, warnings, overrides: [] };
   if (options.print !== false) printCheck(result);
   return result;
@@ -329,21 +326,21 @@ const checkGlobal = async (options = {}) => {
 const install = async (options = {}) => {
   let printArgs = {};
   const out = await runFlow('安装', options,
-      async ({ item, picked, next, manifest, result, updated, installed, failed }) => {
-        if (item.field === 'overrides') {
-          applyUpgrade({ item, picked, next, manifest, updated, installed }, { recordInstall: true });
-          return;
-        }
-        try {
-          runNpmInstall(result.root, `${item.name}@${picked}`, options.stdio);
-          applyUpgrade({ item, picked, next, manifest, updated, installed }, { recordInstall: true });
-        }
-        catch (err) { failed.push({ ...item, reason: err.message || String(err) }); }
-      },
-      flow => ({
-        ...flow.result, updated: flow.updated, installed: flow.installed, failed: flow.failed, pending: flow.pending,
-        command: npmCmd()
-      }), (flow, ignored, previewed) => { printArgs = { ignored, previewed }; }),
+    async ({ item, picked, next, manifest, result, updated, installed, failed }) => {
+      if (item.field === 'overrides') {
+        applyUpgrade({ item, picked, next, manifest, updated, installed }, { recordInstall: true });
+        return;
+      }
+      try {
+        runNpmInstall(result.root, `${item.name}@${picked}`, options.stdio);
+        applyUpgrade({ item, picked, next, manifest, updated, installed }, { recordInstall: true });
+      }
+      catch (err) { failed.push({ ...item, reason: err.message || String(err) }); }
+    },
+    flow => ({
+      ...flow.result, updated: flow.updated, installed: flow.installed, failed: flow.failed, pending: flow.pending,
+      command: npmCmd()
+    }), (flow, ignored, previewed) => { printArgs = { ignored, previewed }; }),
     done = await reconcileInstalled(out.root, options, out),
     final = { ...out, installed: [...out.installed, ...done.installed], failed: [...out.failed, ...done.failed] };
   if (options.print !== false) printInstall(final, printArgs.ignored, printArgs.previewed);
@@ -374,8 +371,10 @@ const installGlobal = async (options = {}) => {
       installed.push({ ...item, picked, next });
     } catch (err) { failed.push({ ...item, reason: err.message || String(err) }); }
   }
-  const final = { ...probe, updated: installed, installed, failed, pending, command: npmCmd(),
-    interactive: options.interactive === true };
+  const final = {
+    ...probe, updated: installed, installed, failed, pending, command: npmCmd(),
+    interactive: options.interactive === true
+  };
   if (options.print !== false) printInstall(final, [], true);
   return final;
 };
